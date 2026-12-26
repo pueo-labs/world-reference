@@ -128,7 +128,13 @@ impl Shoreline {
 
     /// Replay trusted fixture checkpoints through the same rules as live edits.
     pub fn restore(path: &Path) -> io::Result<Self> {
-        let mut file = std::fs::File::open(path)?;
+        Self::replay(std::fs::File::open(path)?)
+    }
+
+    fn replay(source: impl Read) -> io::Result<Self> {
+        // One fixed header and at most LIMIT tag pairs and operation IDs.
+        // Never size an allocation from the checkpoint's declared count.
+        let mut file = io::BufReader::with_capacity(16 + 10 * LIMIT, source);
         let mut header = [0; 8];
         file.read_exact(&mut header)?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid shoreline checkpoint");
@@ -171,5 +177,55 @@ impl Shoreline {
             return Err(invalid());
         }
         Ok(world)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Source<'a> {
+        bytes: &'a [u8],
+        max_read: usize,
+        calls: usize,
+    }
+
+    impl Read for Source<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            let limit = self.max_read.min(out.len());
+            self.bytes.read(&mut out[..limit])
+        }
+    }
+
+    #[test]
+    fn full_replay_batches_reads_and_still_checks_the_end() {
+        let mut data = b"shore-v1".to_vec();
+        data.extend((LIMIT as u64).to_le_bytes());
+        for id in 0..LIMIT as u64 {
+            data.extend(if id == 0 { [1, 1] } else { [2, 2] });
+            data.extend(id.to_le_bytes());
+        }
+
+        let mut source = Source {
+            bytes: &data,
+            max_read: usize::MAX,
+            calls: 0,
+        };
+        let restored = Shoreline::replay(&mut source).unwrap();
+        assert_eq!(source.calls, 2, "payload and EOF probe");
+        assert_eq!(restored.current().unwrap().revision, LIMIT as u64);
+
+        let short = Source {
+            bytes: &data,
+            max_read: 3,
+            calls: 0,
+        };
+        assert_eq!(Shoreline::replay(short).unwrap().history, restored.history);
+        data.push(1);
+        assert_eq!(
+            Shoreline::replay(data.as_slice()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }
