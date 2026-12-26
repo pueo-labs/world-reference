@@ -15,6 +15,8 @@ A design for a persistent, editable 3D place that people and software agents can
 
 Use one synthetic shoreline and two clients. A makes a signal with generic parts and leaves. Restart the world process. B finds and operates the signal through the other interface, optionally adds a part, and leaves. A can return to both contributions. Then qualify the packaged native shoreline and separately verify a newly supplied static GLB after packaging, without an editor or rebuild; see [the evidence gates](docs/CLIENT_ENGINE_PLAN.md). Optional rigged import is a separate test. Then run a four-client loopback presence check: see movement, exchange a chat line, make an edit and reconnect. Confirm which things survive, who authored them, and that read-only access cannot become write authority. Add a second compact destination only if it contributes a distinct experience.
 
+The [four-visitor offline replay](docs/PRESENCE.md) measures pose traffic and signal visibility using synthetic traces. Its watched policy reduced sparse pose bytes by 14.8x and saved none in the dense control. The live presence test remains open.
+
 Start with a local reducer and a loopback server. Separate client render detail, network interest, and active simulation radius. Measure memory, bytes/client, update and edit latency, restart/restore and correctness at 4, then 16 and 64 scripted clients before considering more infrastructure. These are test tiers, not capacity claims. Qualify authenticated hybrid post-quantum transport using maintained implementations before remote pilots; no silent downgrade and no claim that transport provides end-to-end chat privacy.
 
 ## Research to borrow, not dependencies
