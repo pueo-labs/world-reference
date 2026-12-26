@@ -2,7 +2,7 @@
 
 A design for a persistent, editable 3D place that people and software agents can visit together. Come and go freely. Move around, talk, make an object, give it a simple behavior, or leave something for a later visitor. There is no required quest, score or progression.
 
-**Status:** design only. No downloadable client, working server, public world endpoint or certified VR support yet. Repository name is a working label.
+**Status:** design and [local Rust signal fixture](docs/FIXTURE.md). No downloadable client, working server, public world endpoint or certified VR support yet. Repository name is a working label.
 
 ## One world, different clients
 
