@@ -1,6 +1,6 @@
 ## Local signal experiment
 
-The first part of [gate 1](docs/CLIENT_ENGINE_PLAN.md) runs with Rust and no external crates. Use new paths in a private temporary directory outside this checkout.
+The first part of [gate 1](CLIENT_ENGINE_PLAN.md) runs with Rust and no external crates. Use new paths in a private temporary directory outside this checkout.
 
     cargo run --locked -- place <first-path>
     cargo run --locked -- toggle <first-path> <second-path> 7 1

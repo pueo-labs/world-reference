@@ -111,3 +111,24 @@ fn two_visitors_with_real_process_restarts() {
     }
     fs::remove_dir(root).unwrap();
 }
+
+#[test]
+fn full_history_still_serves_retries_after_restart() {
+    let mut world = Shoreline::default();
+    world.commit(Builder, PLACE).unwrap();
+    let toggle = |expected| Edit {
+        id: expected,
+        expected,
+        action: Toggle,
+    };
+    for expected in 1..1024 {
+        world.commit(Operator, toggle(expected)).unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("shore-limit-{}", std::process::id()));
+    world.save(&path).unwrap();
+    let mut restored = Shoreline::restore(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(restored.commit(Operator, toggle(1024)), Err(Full));
+    assert_eq!(restored.commit(Operator, SWITCH).unwrap().revision, 2);
+    assert_eq!(restored.current(), world.current());
+}
