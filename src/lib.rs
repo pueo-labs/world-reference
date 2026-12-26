@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 //! One synthetic shoreline. The caller supplies a trusted session role.
+mod signal;
+pub use signal::{Bounds, SignalView};
+
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -14,6 +17,14 @@ pub enum Visitor {
 pub enum Action {
     Place,
     Toggle,
+}
+impl Visitor {
+    fn permits(self, action: Action) -> bool {
+        matches!(
+            (self, action),
+            (Self::Builder, _) | (Self::Operator, Action::Toggle)
+        )
+    }
 }
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -69,9 +80,7 @@ impl Shoreline {
         }
         let current = self.current();
         let revision = current.map_or(0, |r| r.revision);
-        if author == Visitor::Observer
-            || (edit.action == Action::Place && author != Visitor::Builder)
-        {
+        if !author.permits(edit.action) {
             return Err(Refusal::Forbidden);
         }
         if edit.expected != revision || (edit.action == Action::Place) != current.is_none() {

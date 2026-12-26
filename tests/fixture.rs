@@ -79,10 +79,28 @@ fn two_visitors_with_real_process_restarts() {
     run(&[], false);
     run(&["place", "one"], true);
     run(&["place", "one"], false);
+    run(&["describe", "one", "unknown"], false);
+    let first = run(&["describe", "one", "builder"], true);
+    assert_eq!(
+        first.trim(),
+        r#"{"schema":1,"id":"dock/signal","revision":1,"lit":false,"placed_by":"builder","last_author":"builder","last_operation":"1","actions":["toggle"],"bounds_cm":{"min":[80,0,270],"max":[120,150,330]}}"#
+    );
+    let native = Shoreline::restore(&root.join("one"))
+        .unwrap()
+        .signal(Operator)
+        .unwrap();
+    assert_eq!(native.json(), first.trim());
     run(&["toggle", "one", "two", "1", "0"], false);
     assert!(!root.join("two").exists());
     let receipt = run(&["toggle", "one", "two", "1", "1"], true);
     assert_eq!(run(&["toggle", "two", "retry", "1", "1"], true), receipt);
+    let observer = run(&["describe", "retry", "observer"], true);
+    assert_eq!(
+        observer.trim(),
+        r#"{"schema":1,"id":"dock/signal","revision":2,"lit":true,"placed_by":"builder","last_author":"operator","last_operation":"1","actions":[],"bounds_cm":{"min":[80,0,270],"max":[120,150,330]}}"#
+    );
+    let operator = run(&["describe", "retry", "operator"], true);
+    assert_eq!(operator, observer.replace("[]", r#"["toggle"]"#));
     let state = run(&["inspect", "retry"], true);
     for expected in ["Builder", "Operator", "revision: 2", "lit: true"] {
         assert!(state.contains(expected));
@@ -128,7 +146,44 @@ fn full_history_still_serves_retries_after_restart() {
     world.save(&path).unwrap();
     let mut restored = Shoreline::restore(&path).unwrap();
     fs::remove_file(path).unwrap();
+    assert!(!restored.signal(Operator).unwrap().can_toggle);
+    assert!(!restored.signal(Builder).unwrap().can_toggle);
     assert_eq!(restored.commit(Operator, toggle(1024)), Err(Full));
     assert_eq!(restored.commit(Operator, SWITCH).unwrap().revision, 2);
     assert_eq!(restored.current(), world.current());
+}
+
+#[test]
+fn native_collision_and_action_parity() {
+    use shoreline::SignalView;
+    let mut world = Shoreline::default();
+    assert!(world.signal(Builder).is_none());
+    let placement = world.commit(Builder, PLACE).unwrap();
+    let view = world.signal(Operator).unwrap();
+    assert_eq!(view.placement, placement);
+    assert_eq!(view.current, placement);
+    for visitor in [Operator, Builder, Observer] {
+        let fresh = Edit {
+            id: u64::MAX,
+            ..SWITCH
+        };
+        assert_eq!(
+            world.signal(visitor).unwrap().can_toggle,
+            world.preview(visitor, fresh).is_ok()
+        );
+    }
+    let bounds = SignalView::COLLISION;
+    let native = SignalView::unreal_collision();
+    assert_eq!(native.min, [270, -120, 0]);
+    assert_eq!(native.max, [330, -80, 150]);
+    for x in [79, 80, 100, 120, 121] {
+        for y in [-1, 0, 75, 150, 151] {
+            for z in [269, 270, 300, 330, 331] {
+                let inside =
+                    (80..=120).contains(&x) && (0..=150).contains(&y) && (270..=330).contains(&z);
+                assert_eq!(bounds.contains([x, y, z]), inside);
+                assert_eq!(native.contains([z, -x, y]), inside);
+            }
+        }
+    }
 }

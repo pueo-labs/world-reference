@@ -19,6 +19,17 @@ fn run(args: &[String]) -> Result<(), String> {
             world.save(Path::new(out)).map_err(|e| e.to_string())?;
             println!("dock/signal {receipt:?}");
         }
+        [describe, input, role] if describe == "describe" => {
+            let visitor = match role.as_str() {
+                "builder" => Visitor::Builder,
+                "operator" => Visitor::Operator,
+                "observer" => Visitor::Observer,
+                _ => return Err("invalid role".into()),
+            };
+            let world = Shoreline::restore(Path::new(input)).map_err(|e| e.to_string())?;
+            let signal = world.signal(visitor).ok_or("no signal placed")?;
+            println!("{}", signal.json());
+        }
         [inspect, input] if inspect == "inspect" => {
             let world = Shoreline::restore(Path::new(input)).map_err(|e| e.to_string())?;
             println!(
@@ -44,7 +55,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: shoreline place OUT | inspect IN | toggle IN OUT ID EXPECTED".into(),
+                "usage: shoreline place OUT | inspect IN | describe IN ROLE | toggle IN OUT ID EXPECTED".into(),
             );
         }
     }
