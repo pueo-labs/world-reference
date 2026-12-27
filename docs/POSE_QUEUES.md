@@ -58,8 +58,8 @@ in the dense control. Choose Refresh for the next offline trial.
   at tick 260 and resend at 261. Inject old copies after withdrawal, after
   reentry and after reconnect, plus a duplicate. Reject any mismatched
   session, absent membership, old generation or non-increasing tick.
-  The receiver measures only acknowledged membership. The unacknowledged
-  enter still counts as a loss. All arms check refusals, retry receipts
+  Pose ages and stale counts exclude members awaiting acknowledgment.
+  The lost enter counts separately as a loss. All arms check refusals, retry receipts
   and the lit signal at revision 2.
 - Charge 14 bytes per sent pose for one-byte ID and session, two-byte
   generation and tick and two signed 32-bit coordinates. Charge five per
