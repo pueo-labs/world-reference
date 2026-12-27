@@ -1,6 +1,9 @@
 //! Offline, deterministic interest experiment. All distances are in centimetres.
 #![forbid(unsafe_code)]
 
+#[path = "presence/queue.rs"]
+mod queue;
+
 use shoreline::{Action, Edit, Receipt, Refusal, Shoreline, Visitor};
 use std::time::Instant;
 
@@ -195,6 +198,15 @@ impl Client {
 }
 
 fn replay(policy: Policy, dense: bool) -> ([Traffic; 4], Receipt) {
+    trace(policy, dense, false, |_, _, _| {})
+}
+
+fn trace(
+    policy: Policy,
+    dense: bool,
+    stop_marker: bool,
+    mut observe: impl FnMut(u16, usize, &[Option<Point>; OBJECTS]),
+) -> ([Traffic; 4], Receipt) {
     let mut clients = [(); 4].map(|_| Client::default());
     let mut world = Shoreline::default();
     let toggle = Edit {
@@ -203,7 +215,10 @@ fn replay(policy: Policy, dense: bool) -> ([Traffic; 4], Receipt) {
         action: Action::Toggle,
     };
     for tick in 0..TICKS {
-        let points = positions(tick, dense);
+        let mut points = positions(tick, dense);
+        if stop_marker && tick > queue::STOP {
+            points[1] = positions(queue::STOP, dense)[1];
+        }
         // Reconnect before the toggle. Its retry on the next tick is idempotent.
         if tick == 0 {
             for (id, client) in clients.iter_mut().enumerate() {
@@ -235,12 +250,16 @@ fn replay(policy: Policy, dense: bool) -> ([Traffic; 4], Receipt) {
             }
             client.signal(&world, policy, id, points[MARKERS + id]);
             client.update(policy, tick, id, &points);
+            observe(tick, id, &client.received);
         }
     }
     (clients.map(|c| c.stats), world.current().unwrap())
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--queues") {
+        return queue::compare();
+    }
     println!(
         "dense,policy,visitor,pose_bytes,control_bytes,total_bytes,enters,exits,watch_miss_ticks"
     );

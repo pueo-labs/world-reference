@@ -44,3 +44,7 @@ The decoder received every required nearby pose on the same tick, including resu
 Each pose frame carries a two-byte tick. Entries and updates each carry a tag, one-byte ID and two signed 32-bit centimetre coordinates. An exit costs two bytes. Reconnect discards local state and counts fresh entries. Total bytes include subscription and watch lines, edit attempts and results including retries, revision notices, and signal JSON snapshots and exits. Control records use local Rust debug text for the edit transcript. Its size can vary by build. This is an example payload budget without network framing, compression or transport overhead.
 
 Thirty separate Windows release processes averaged 33.9 ms of CPU time each for all six replays combined, including startup and output. The process timer was coarse (15.625 ms steps). Elapsed timings and CPU measurements are machine dependent. This trace has no packet loss, concurrent users, rendering, wall-clock pacing or network capacity result. A live reconnect test and 16 and 64 visitor measurements remain separate work.
+
+## When delivery falls behind
+
+The [pose queue experiment](POSE_QUEUES.md) reuses the Watched projection and edit transcript, then adds delivery pauses, dropped records, receiver checks and a marker that stops moving. Its per-record generation tags and separate membership lane change the byte accounting.
