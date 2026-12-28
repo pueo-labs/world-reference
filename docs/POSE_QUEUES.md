@@ -78,11 +78,57 @@ count pending pose payloads. Replaced counts superseded updates, discarded
 counts overflow and invalidations, lost includes the enter and final pose,
 rejected counts refused arrivals, and remaining counts unsent poses.
 
+## Repeated loss, stop phase and split packets
+
+Run the repeated-loss comparison across five stop phases (ticks 400, 405, 410,
+415 and 419 across the 20-tick refresh cycle) while splitting each tick's burst
+into packets of at most 8 poses (112 pose bytes) and dropping the whole packet
+carrying marker 1's final update plus the next two or three consecutive repair
+packets:
+
+    cargo run --release --frozen --example presence -- --repair
+    cargo test --frozen --example presence
+
+Modes compared against Latest under the same 110% byte budget:
+
+- Refresh emits the full visible set every 20 ticks.
+- Retry re-emits only unchanged objects at +2, +6 and +14 ticks after their
+  last coordinate change (zero extra traffic for continuously moving objects).
+- RetryRefresh combines Retry (+2, +6, +14) with a slow 100-tick full refresh.
+
+Totals across all five stop phases (all four visitors):
+
+| Trace | Dropped repairs | Mode | Repair ticks (min..max) | Extra pose bytes vs Latest | Peak packets/tick | Final stale |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| Sparse | 2 | Latest | NA | 0 | 2 | 1 |
+| Sparse | 2 | Refresh | 41..60 | 154 | 2 | 0 |
+| Sparse | 2 | Retry | 14..14 | 126 | 2 | 0 |
+| Sparse | 2 | RetryRefresh | 14..14 | 154 | 2 | 0 |
+| Dense | 2 | Latest | NA | 0 | 17 | 1 |
+| Dense | 2 | Refresh | 41..60 | 504 | 17 | 0 |
+| Dense | 2 | Retry | 14..14 | 168 | 17 | 0 |
+| Dense | 2 | RetryRefresh | 14..14 | 224 | 17 | 0 |
+| Sparse | 3 | Refresh | 61..80 | 154 | 2 | 0 |
+| Sparse | 3 | Retry | NA | 126 | 2 | 1 |
+| Sparse | 3 | RetryRefresh | 81..100 | 154 | 2 | 0 |
+| Dense | 3 | Refresh | 61..80 | 504 | 17 | 0 |
+| Dense | 3 | Retry | NA | 168 | 17 | 1 |
+| Dense | 3 | RetryRefresh | 81..100 | 224 | 17 | 0 |
+
+With two consecutive repair packets lost, Retry and RetryRefresh cut worst-case
+repair time from 60 ticks to 14 ticks (independent of stop phase) while using
+3.0x (Retry) or 2.25x (RetryRefresh) fewer extra pose bytes than Refresh in the
+dense trace. Under the three-drop negative control, Retry alone exhausts its
+three attempts and remains stale at tick 599, whereas RetryRefresh still
+converges on the 100-tick safety refresh. Because 127 of 128 markers move every
+tick in this trace, synchronized refresh does not increase the 17 packets/tick
+dense peak here; a mostly stationary population would show stronger burst
+crowding.
+
 ## Next check
 
-Drop two consecutive refreshes, vary the stop phase and split each burst
-across smaller packets. Check the worst time to repair and the byte cost
-against an explicit retry of the last movement. A synchronized refresh may
-crowd out other visitors on a shared link. Only then try loopback with a
-shared byte budget. This replay has independent links and idealized reliable
-control. It cannot establish throughput, transport security or headset comfort.
+Carry RetryRefresh into a loopback trial with a shared byte budget across
+visitors and a mixed stationary/moving population to test whether staggered
+safety refreshes prevent shared-link burst crowding. This replay still has
+independent links and idealized reliable control. It cannot establish
+throughput, transport security or headset comfort.

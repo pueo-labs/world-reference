@@ -3,6 +3,11 @@ use super::{OBJECTS, OPERATOR, Point, Policy, RECONNECT, TICKS, trace};
 use std::collections::VecDeque;
 
 pub(super) const STOP: u16 = 400;
+const STOP_PHASES: [u16; 5] = [400, 405, 410, 415, 419];
+const RETRY_OFFSETS: [u16; 3] = [2, 6, 14];
+const REFRESH_PERIOD: u16 = 20;
+const SLOW_REFRESH_PERIOD: u16 = 100;
+const PACKET_POSES: usize = 8; // 112 pose bytes max per split packet
 const POSE: usize = 14; // id, session, generation, tick, x and z
 const MEMBERSHIP: usize = 5; // enter/exit, id, session and generation
 const LIMIT: usize = OBJECTS * 24;
@@ -15,6 +20,23 @@ enum Mode {
     Fifo,
     Latest,
     Refresh,
+    Retry,
+    RetryRefresh,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Scenario {
+    stop_tick: u16,
+    drop_repairs: usize,
+    packet_poses: Option<usize>,
+}
+
+impl Scenario {
+    const BASELINE: Self = Self {
+        stop_tick: STOP,
+        drop_repairs: 0,
+        packet_poses: None,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +54,7 @@ struct Slot {
     expected: Option<Point>,
     received: Option<Pose>,
     acknowledged: bool,
+    last_change: Option<u16>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +73,10 @@ struct Stats {
     rejected: usize,
     remaining: usize,
     final_stale: usize,
+    packets_sent: usize,
+    packets_lost: usize,
+    peak_packets_per_tick: usize,
+    repair_ticks: Option<u16>,
 }
 
 impl Stats {
@@ -72,6 +99,7 @@ impl Stats {
 
 struct Link {
     mode: Mode,
+    scenario: Scenario,
     session: u8,
     slots: [Slot; OBJECTS],
     pending: VecDeque<Pose>,
@@ -79,12 +107,19 @@ struct Link {
     stats: Stats,
     rate: usize,
     credit: usize,
+    repair_drops_left: usize,
 }
 
 impl Link {
+    #[cfg(test)]
     fn new(mode: Mode, demand: usize) -> Self {
+        Self::with_scenario(mode, demand, Scenario::BASELINE)
+    }
+
+    fn with_scenario(mode: Mode, demand: usize, scenario: Scenario) -> Self {
         Self {
             mode,
+            scenario,
             session: 0,
             slots: std::array::from_fn(|_| Slot::default()),
             pending: VecDeque::new(),
@@ -92,6 +127,7 @@ impl Link {
             // Fixed point in units of 1 / (10 * TICKS) byte.
             rate: 11 * demand,
             credit: 0,
+            repair_drops_left: scenario.drop_repairs,
             stats: Stats {
                 demand: 0,
                 sent: 0,
@@ -107,6 +143,10 @@ impl Link {
                 rejected: 0,
                 remaining: 0,
                 final_stale: 0,
+                packets_sent: 0,
+                packets_lost: 0,
+                peak_packets_per_tick: 0,
+                repair_ticks: None,
             },
         }
     }
@@ -172,8 +212,24 @@ impl Link {
                 slot.acknowledged = true;
             }
             slot.expected = point;
-            let Some(point) = point else { continue };
-            if changed || (self.mode == Mode::Refresh && tick.is_multiple_of(20)) {
+            let Some(point) = point else {
+                slot.last_change = None;
+                continue;
+            };
+            if changed {
+                slot.last_change = Some(tick);
+            }
+            let retry_due = matches!(self.mode, Mode::Retry | Mode::RetryRefresh)
+                && !changed
+                && slot
+                    .last_change
+                    .is_some_and(|c| RETRY_OFFSETS.contains(&(tick - c)));
+            let refresh_due = match self.mode {
+                Mode::Refresh => tick.is_multiple_of(REFRESH_PERIOD),
+                Mode::RetryRefresh => tick.is_multiple_of(SLOW_REFRESH_PERIOD),
+                _ => false,
+            };
+            if changed || retry_due || refresh_due {
                 let pose = Pose {
                     id,
                     session: self.session,
@@ -197,6 +253,7 @@ impl Link {
         if self.mode != Mode::Immediate && RESUME.iter().any(|&t| (t - 20..t).contains(&tick)) {
             return;
         }
+        let mut drained = Vec::new();
         while self.mode == Mode::Immediate || self.credit >= price {
             let Some(pose) = self.pending.pop_front() else {
                 break;
@@ -205,17 +262,53 @@ impl Link {
                 self.credit -= price;
             }
             self.stats.sent += POSE;
-            if self.mode != Mode::Immediate && (visitor, pose.tick, pose.id) == (0, STOP, 1) {
-                self.stats.lost += 1;
-                continue;
-            }
-            if self.accept(pose)
-                && self.mode != Mode::Immediate
-                && (visitor, pose.tick, pose.id) == (0, 10, 1)
+            drained.push(pose);
+        }
+        if drained.is_empty() {
+            return;
+        }
+        let chunk_size = self.scenario.packet_poses.unwrap_or(drained.len());
+        let mut packets_this_tick = 0;
+        for packet in drained.chunks(chunk_size) {
+            packets_this_tick += 1;
+            self.stats.packets_sent += 1;
+            if self.scenario.packet_poses.is_some() && self.mode != Mode::Immediate && visitor == 0
             {
-                assert!(!self.accept(pose));
+                let has_stop = packet
+                    .iter()
+                    .any(|p| p.id == 1 && p.tick == self.scenario.stop_tick);
+                let has_repair = packet
+                    .iter()
+                    .any(|p| p.id == 1 && p.tick > self.scenario.stop_tick);
+                if has_stop {
+                    self.stats.lost += packet.len();
+                    self.stats.packets_lost += 1;
+                    continue;
+                }
+                if has_repair && self.repair_drops_left > 0 {
+                    self.repair_drops_left -= 1;
+                    self.stats.lost += packet.len();
+                    self.stats.packets_lost += 1;
+                    continue;
+                }
+            }
+            for &pose in packet {
+                if self.scenario.packet_poses.is_none()
+                    && self.mode != Mode::Immediate
+                    && (visitor, pose.tick, pose.id) == (0, self.scenario.stop_tick, 1)
+                {
+                    self.stats.lost += 1;
+                    continue;
+                }
+                if self.accept(pose)
+                    && self.mode != Mode::Immediate
+                    && (visitor, pose.tick, pose.id) == (0, 10, 1)
+                {
+                    assert!(!self.accept(pose));
+                }
             }
         }
+        self.stats.peak_packets_per_tick = self.stats.peak_packets_per_tick.max(packets_this_tick);
     }
 
     fn step(&mut self, tick: u16, visitor: usize, view: &[Option<Point>; OBJECTS]) {
@@ -246,6 +339,16 @@ impl Link {
             }
         }
         self.stats.final_stale = stale;
+        if visitor == 0 && tick > self.scenario.stop_tick && self.stats.repair_ticks.is_none() {
+            let slot = &self.slots[1];
+            if slot.expected.is_some()
+                && slot
+                    .received
+                    .is_some_and(|p| Some(p.point) == slot.expected)
+            {
+                self.stats.repair_ticks = Some(tick - self.scenario.stop_tick);
+            }
+        }
         for (i, start) in RESUME.into_iter().enumerate() {
             if (start..start + WINDOW).contains(&tick) {
                 self.stats.stale += stale;
@@ -259,10 +362,17 @@ impl Link {
 }
 
 fn replay_queues(dense: bool, mode: Mode, demand: [usize; 4]) -> [Stats; 4] {
-    let mut links = demand.map(|bytes| Link::new(mode, bytes));
-    let (traffic, signal) = trace(Policy::Watched, dense, true, |tick, visitor, view| {
-        links[visitor].step(tick, visitor, view)
-    });
+    replay_scenario(dense, mode, demand, Scenario::BASELINE)
+}
+
+fn replay_scenario(dense: bool, mode: Mode, demand: [usize; 4], scenario: Scenario) -> [Stats; 4] {
+    let mut links = demand.map(|bytes| Link::with_scenario(mode, bytes, scenario));
+    let (traffic, signal) = trace(
+        Policy::Watched,
+        dense,
+        Some(scenario.stop_tick),
+        |tick, visitor, view| links[visitor].step(tick, visitor, view),
+    );
     assert!(signal.lit && signal.revision == 2);
     assert_eq!(traffic[0].receipts[1], Err(super::Refusal::Conflict));
     assert_eq!(traffic[1].receipts, [Ok(signal); 2]);
@@ -278,6 +388,46 @@ fn replay_queues(dense: bool, mode: Mode, demand: [usize; 4]) -> [Stats; 4] {
         );
     }
     links.map(|l| l.stats)
+}
+
+pub(super) fn compare_repair() {
+    println!(
+        "dense,drop_repairs,stop_tick,mode,repair_ticks,total_pose_bytes,extra_pose_bytes_vs_latest,total_packets,peak_packets_per_tick,packets_lost,final_stale"
+    );
+    for dense in [false, true] {
+        for drop_repairs in [2usize, 3] {
+            for stop_tick in STOP_PHASES {
+                let scenario = Scenario {
+                    stop_tick,
+                    drop_repairs,
+                    packet_poses: Some(PACKET_POSES),
+                };
+                let baseline = replay_scenario(dense, Mode::Immediate, [0; 4], scenario);
+                let demand = baseline.each_ref().map(|s| s.sent);
+                let latest = replay_scenario(dense, Mode::Latest, demand, scenario);
+                let latest_bytes: usize = latest.iter().map(|s| s.sent).sum();
+                for mode in [Mode::Latest, Mode::Refresh, Mode::Retry, Mode::RetryRefresh] {
+                    let results = replay_scenario(dense, mode, demand, scenario);
+                    let total_pose_bytes: usize = results.iter().map(|s| s.sent).sum();
+                    let extra = total_pose_bytes as isize - latest_bytes as isize;
+                    let total_packets: usize = results.iter().map(|s| s.packets_sent).sum();
+                    let peak_packets: usize = results
+                        .iter()
+                        .map(|s| s.peak_packets_per_tick)
+                        .max()
+                        .unwrap_or(0);
+                    let packets_lost: usize = results.iter().map(|s| s.packets_lost).sum();
+                    let final_stale: usize = results.iter().map(|s| s.final_stale).sum();
+                    let repair = results[0]
+                        .repair_ticks
+                        .map_or_else(|| "NA".to_string(), |t| t.to_string());
+                    println!(
+                        "{dense},{drop_repairs},{stop_tick},{mode:?},{repair},{total_pose_bytes},{extra},{total_packets},{peak_packets},{packets_lost},{final_stale}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn compare() {
@@ -430,6 +580,71 @@ mod tests {
             assert_eq!(fifo[0].final_stale, 1);
             assert_eq!(latest[0].final_stale, 1);
             assert!(refresh[0].all_stale() < latest[0].all_stale());
+        }
+    }
+
+    #[test]
+    fn repeated_loss_across_stop_phases_and_split_packets() {
+        for dense in [false, true] {
+            let mut worst_refresh = 0;
+            let mut worst_retry = 0;
+            let mut worst_hybrid = 0;
+            for stop_tick in STOP_PHASES {
+                let two_drops = Scenario {
+                    stop_tick,
+                    drop_repairs: 2,
+                    packet_poses: Some(PACKET_POSES),
+                };
+                let baseline = replay_scenario(dense, Mode::Immediate, [0; 4], two_drops);
+                let demand = baseline.each_ref().map(|s| s.sent);
+                let latest = replay_scenario(dense, Mode::Latest, demand, two_drops);
+                let refresh = replay_scenario(dense, Mode::Refresh, demand, two_drops);
+                let retry = replay_scenario(dense, Mode::Retry, demand, two_drops);
+                let hybrid = replay_scenario(dense, Mode::RetryRefresh, demand, two_drops);
+
+                assert_eq!(latest[0].repair_ticks, None);
+                assert_eq!(latest[0].final_stale, 1);
+                let r_ticks = refresh[0].repair_ticks.unwrap();
+                let t_ticks = retry[0].repair_ticks.unwrap();
+                let h_ticks = hybrid[0].repair_ticks.unwrap();
+                assert_eq!(t_ticks, RETRY_OFFSETS[2]);
+                assert_eq!(h_ticks, RETRY_OFFSETS[2]);
+                assert!(t_ticks < r_ticks);
+                worst_refresh = worst_refresh.max(r_ticks);
+                worst_retry = worst_retry.max(t_ticks);
+                worst_hybrid = worst_hybrid.max(h_ticks);
+
+                for arm in [&refresh, &retry, &hybrid] {
+                    assert_eq!(arm[0].packets_lost, 3);
+                    assert_eq!(arm[0].final_stale, 0);
+                    assert!(arm[0].lost >= 3);
+                }
+                let sum = |arm: &[Stats; 4]| arm.iter().map(|s| s.sent).sum::<usize>();
+                assert!(sum(&retry) < sum(&refresh));
+                if dense {
+                    assert!(sum(&hybrid) < sum(&refresh));
+                    assert!(refresh[0].lost > 3); // whole 8-pose packets dropped
+                }
+
+                // Negative control: dropping three consecutive repair packets
+                // exhausts Retry alone while Refresh and RetryRefresh still converge.
+                let three_drops = Scenario {
+                    drop_repairs: 3,
+                    ..two_drops
+                };
+                let refresh3 = replay_scenario(dense, Mode::Refresh, demand, three_drops);
+                let retry3 = replay_scenario(dense, Mode::Retry, demand, three_drops);
+                let hybrid3 = replay_scenario(dense, Mode::RetryRefresh, demand, three_drops);
+                assert_eq!(retry3[0].repair_ticks, None);
+                assert_eq!(retry3[0].final_stale, 1);
+                assert_eq!(refresh3[0].final_stale, 0);
+                assert_eq!(hybrid3[0].final_stale, 0);
+                assert!(refresh3[0].repair_ticks.unwrap() >= 61);
+                assert!(hybrid3[0].repair_ticks.unwrap() >= 81);
+            }
+            assert_eq!(worst_refresh, 60);
+            assert_eq!(worst_retry, 14);
+            assert_eq!(worst_hybrid, 14);
         }
     }
 }
