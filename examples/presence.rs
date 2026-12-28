@@ -198,13 +198,13 @@ impl Client {
 }
 
 fn replay(policy: Policy, dense: bool) -> ([Traffic; 4], Receipt) {
-    trace(policy, dense, false, |_, _, _| {})
+    trace(policy, dense, None, |_, _, _| {})
 }
 
 fn trace(
     policy: Policy,
     dense: bool,
-    stop_marker: bool,
+    stop_tick: Option<u16>,
     mut observe: impl FnMut(u16, usize, &[Option<Point>; OBJECTS]),
 ) -> ([Traffic; 4], Receipt) {
     let mut clients = [(); 4].map(|_| Client::default());
@@ -216,8 +216,10 @@ fn trace(
     };
     for tick in 0..TICKS {
         let mut points = positions(tick, dense);
-        if stop_marker && tick > queue::STOP {
-            points[1] = positions(queue::STOP, dense)[1];
+        if let Some(stop) = stop_tick
+            && tick > stop
+        {
+            points[1] = positions(stop, dense)[1];
         }
         // Reconnect before the toggle. Its retry on the next tick is idempotent.
         if tick == 0 {
@@ -257,8 +259,10 @@ fn trace(
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--queues") {
-        return queue::compare();
+    match std::env::args().nth(1).as_deref() {
+        Some("--queues") => return queue::compare(),
+        Some("--repair") => return queue::compare_repair(),
+        _ => {}
     }
     println!(
         "dense,policy,visitor,pose_bytes,control_bytes,total_bytes,enters,exits,watch_miss_ticks"
