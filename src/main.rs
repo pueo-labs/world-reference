@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
-use shoreline::{Action, Edit, Shoreline, Visitor};
-use std::{env, path::Path, process::ExitCode};
+use shoreline::{
+    Action, Edit, Shoreline, Visitor,
+    glb::{AdmissionLimits, admit_glb},
+};
+use std::{env, fs, path::Path, process::ExitCode};
 
 fn run(args: &[String]) -> Result<(), String> {
     match args {
@@ -53,9 +56,15 @@ fn run(args: &[String]) -> Result<(), String> {
             world.save(Path::new(out)).map_err(|e| e.to_string())?;
             println!("dock/signal {receipt:?}");
         }
+        [validate, input] if validate == "validate-glb" => {
+            let bytes = fs::read(Path::new(input)).map_err(|e| e.to_string())?;
+            let admitted = admit_glb(&bytes, &AdmissionLimits::default())
+                .map_err(|e| format!("rejected: {e}"))?;
+            println!("{}", admitted.json());
+        }
         _ => {
             return Err(
-                "usage: shoreline place OUT | inspect IN | describe IN ROLE | toggle IN OUT ID EXPECTED".into(),
+                "usage: shoreline place OUT | inspect IN | describe IN ROLE | toggle IN OUT ID EXPECTED | validate-glb IN".into(),
             );
         }
     }
