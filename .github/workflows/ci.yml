@@ -21,3 +21,4 @@ jobs:
       - run: cargo clippy --all-targets --frozen -- -D warnings
       - run: cargo test --frozen
       - run: cargo test --frozen --example presence
+      - run: cargo test --frozen --example asset_gate
