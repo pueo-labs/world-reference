@@ -61,3 +61,23 @@ Channel witness under neutral tilted directional light `(0, 0.5, 0.866)`:
 - NIST FIPS 180-4 SHA-256 test vectors.
 - Rejection of truncated files, bad magic/version, trailing bytes, external/data/traversal URIs, unsupported extensions (`KHR_draco_mesh_compression`), animations/skins, cyclic node hierarchies, non-finite vertex coordinates (`NaN`), zero-scale transforms, invalid sampler codes, and 8192x8192 PNG decompression-bomb headers.
 - CLI `shoreline validate-glb` acceptance/rejection and missing-art fallback: deleting or rejecting GLB bytes leaves persisted `Shoreline` checkpoints, `SignalView::COLLISION`, permitted actions, and receipts unchanged.
+
+## Content-addressed store, draft/commit lifecycle, and two-client pipeline
+
+`shoreline::pipeline` (`src/pipeline.rs`, zero external crates, `#![forbid(unsafe_code)]`) layers a provider-neutral asset store and persistent scene reducer beside `Shoreline` without changing `shore-v1` checkpoints or requiring imports for the base two-visitor fixture:
+
+- **Deduplicating content-addressed store (`AssetStore`):** accepts only `admit_glb`-verified bytes keyed by 64-hex SHA-256, deduplicates identical uploads without double-charging `StoreQuota`, persists `<sha256>.glb` blobs to disk, re-verifies hashes fail-closed on clean-host `load_dir` restore, and resolves withheld/missing blobs to `MeshResolution::PrimitiveFallback` rather than silently hiding objects.
+- **Private draft and explicit promotion (`DraftSession`, `AssetVisibility`):** previews candidate placement/tint edits with local `undo` before selectively committing chosen IDs into a target region (`commit_selected`). Assets begin as `private_draft`, move to `region_committed` on placement, and require an explicit authorized `PromoteAsset` command to reach `shared_public`.
+- **Instance identity, copy vs modify, rollback, and structured commands (`Scene`):** separates reusable `asset_sha256` and `material_version` from persistent `instance_id`, `region`, `owner`, `placement_cm`, `tint_rgb`, and conservative `collision_cm`. `copy` creates a new instance referencing the same asset hash with zero duplicated store bytes while leaving the original untouched; `rollback` restores an earlier revision while keeping history and asset references intact. `Scene::handle_command` serves renderer-neutral JSON lines (`inspect`, `receipt`, `move`, `tint`, `preview_move`, `preview_tint`, `copy`, `rollback`, `promote`, `store_stats`) with strict `Visitor` permission enforcement and idempotent `(author, op_id)` retry receipts.
+
+Run the two-client qualification example and integration suite locally:
+
+```sh
+cargo test --frozen --test pipeline_qualification
+cargo test --frozen --example two_client_pipeline
+cargo run --release --frozen --example two_client_pipeline
+```
+
+Observed release run (Windows x64, `rustc 1.99.1 (58cf8f9c3 2026-10-13)`):
+- `two-client pipeline OK: asset=117e62f87ce2 (2744 B, dedup=true, import=162 us), rev=4, material_version=2, cold_fallback=primitive_fallback, total=5244 us`
+- `tests/pipeline_qualification.rs` (4/4) verifies quota enforcement, deduplication, tampered-blob restore rejection, private draft undo + selective commit, copy vs modify, explicit `shared_public` promotion, rollback, cold-cache `primitive_fallback`, hostile `world-v1` checkpoint rejection, and two interchangeable clients (desktop adapter + structured CLI) collaborating over loopback TCP (`127.0.0.1:0`) across a server process restart.
