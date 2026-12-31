@@ -81,3 +81,36 @@ cargo run --release --frozen --example two_client_pipeline
 Observed release run (Windows x64, `rustc 1.99.1 (58cf8f9c3 2026-10-13)`):
 - `two-client pipeline OK: asset=117e62f87ce2 (2744 B, dedup=true, import=162 us), rev=4, material_version=2, cold_fallback=primitive_fallback, total=5244 us`
 - `tests/pipeline_qualification.rs` (4/4) verifies quota enforcement, deduplication, tampered-blob restore rejection, private draft undo + selective commit, copy vs modify, explicit `shared_public` promotion, rollback, cold-cache `primitive_fallback`, hostile `world-v1` checkpoint rejection, and two interchangeable clients (desktop adapter + structured CLI) collaborating over loopback TCP (`127.0.0.1:0`) across a server process restart.
+
+## Provider-neutral adapter contract and qualification matrix
+
+`shoreline::providers` (`src/providers.rs`, `src/providers/mesh_builder.rs`, `src/providers/validator.rs`, zero external crates, `#![forbid(unsafe_code)]`) defines a provider-neutral `AssetProvider` trait and an independent round-trip qualification validator (`validate_bundle`, `qualify_provider`) across the three-part synthetic shelter kit (`Shelter`, `Bench`, `SignalLight`, with `SignalLight` matching `SignalView::COLLISION` and `SignalView::unreal_collision()`):
+
+- **Interchangeable offline providers:**
+  - `PrimitiveControlProvider` (`primitive-control-v1`): single-box primitive-only control baseline preserving identical collision bounds and interactions.
+  - `ParametricKitProvider` (`parametric-kit-v1`): reusable parameter-driven multi-part geometry (posts, roof, slats, emissive signal lens) with two PBR material slots per part and deterministic round-trip edits.
+  - `ReconstructedMeshProvider::retopologized()` (`reconstructed-retopo-v1`): independent second local provider with subdivided retopologized topology and a single 32x32 baked PBR atlas, interchangeable with `parametric-kit-v1` via `UpgradeAsset` and `Rollback` without changing collision bounds or permitted actions.
+  - `ReconstructedMeshProvider::raw_turntable_countercase()` (`reconstructed-turntable-v1`): dense fused triangle-soup turntable (3,072 triangles and 524,288 decoded RGBA bytes per part, non-editable) that passes raw GLB container syntax checks yet is classified `concept_preview_only` and kept out of the persistent scene.
+- **Independent validator (`shoreline::providers::validator` + `shoreline::glb::inspect_geometry_quality`):** enforces GLB admission, non-executable provenance/rights/attribution checks (rejecting URLs, path traversal, `<script>`, wrong coordinate frame, or SHA-256 mismatch), exact world-owned collision parity, BIN-level `[0, 1]` UV and unit-normal/tangent scans, per-part `QualificationBudget` limits, round-trip editability and byte-identical reversibility, deduplicated scene inventory accounting (`unique_assets`, `placed_instances`, `interactive_objects`), and offline CPU pipeline p50/p95/p99 decode+inspect latency.
+
+Run locally:
+
+```sh
+cargo test --frozen --test provider_qualification
+cargo test --frozen --example provider_qualification
+cargo run --release --frozen --example provider_qualification
+```
+
+### Measured release output (Linux x64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo run --release --frozen --example provider_qualification`)
+
+Note: `p50`/`p95`/`p99` below measure offline CPU Rust GLB decode, attribute validation, and scene inspection only; packaged Unreal Engine 5.9 and Godot 4.8 GPU frame times remain open.
+
+| Provider | Verdict | Unique assets | Placed instances | Interactive objects | Disk bytes | Peak decoded RGBA bytes | Vertices | Triangles | Round-trip editable | Collision parity | Offline CPU p50 / p95 / p99 (us) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| `primitive-control-v1` | `admitted` | 3 | 4 | 3 | 9,520 | 192 | 72 | 36 | yes | exact | 357 / 497 / 543 |
+| `parametric-kit-v1` | `admitted` | 3 | 4 | 3 | 42,420 | 5,120 | 384 | 192 | yes | exact | 839 / 1,351 / 1,815 |
+| `reconstructed-retopo-v1` | `admitted` | 3 | 4 | 3 | 60,256 | 12,288 | 486 | 432 | yes | exact | 446 / 519 / 534 |
+| `reconstructed-turntable-v1` | `concept_preview_only` | 3 | 0 | 0 | 1,884,792 | 524,288 | 5,202 | 9,216 | no | exact | 6,308 / 9,540 / 9,929 |
+
+Provider swap check: `parametric-kit-v1 (85c8766f78e4)` -> `reconstructed-retopo-v1 (5e07f1304781)` -> `rollback` restored the original hash with identical collision bounds and permitted actions.
+

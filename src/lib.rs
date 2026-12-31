@@ -2,6 +2,7 @@
 //! One synthetic shoreline. The caller supplies a trusted session role.
 pub mod glb;
 pub mod pipeline;
+pub mod providers;
 mod signal;
 pub use signal::{Bounds, SignalView};
 

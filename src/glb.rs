@@ -276,6 +276,198 @@ pub fn admit_glb(bytes: &[u8], limits: &AdmissionLimits) -> Result<AdmittedAsset
     })
 }
 
+/// Verified per-vertex attribute quality scanned directly from GLB BIN buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeometryQuality {
+    pub primitive_count: usize,
+    pub has_normals: bool,
+    pub normals_unit_finite: bool,
+    pub has_uvs: bool,
+    pub uvs_in_unit_range: bool,
+    pub has_tangents: bool,
+    pub tangents_valid: bool,
+}
+
+/// Inspect vertex NORMAL, TEXCOORD_0, and TANGENT buffers directly in BIN for quality gates.
+pub fn inspect_geometry_quality(
+    bytes: &[u8],
+    limits: &AdmissionLimits,
+) -> Result<GeometryQuality, AdmissionError> {
+    if bytes.len() > limits.max_glb_bytes {
+        return Err(AdmissionError::OversizedGlb {
+            bytes: bytes.len(),
+            limit: limits.max_glb_bytes,
+        });
+    }
+    let (json_chunk, bin_chunk) = split_glb_chunks(bytes, limits)?;
+    let json_text = std::str::from_utf8(json_chunk)
+        .map_err(|_| AdmissionError::InvalidChunk("JSON chunk is not valid UTF-8"))?;
+    let root_val = parse_strict(json_text, limits.max_json_depth, limits.max_json_nodes)
+        .map_err(AdmissionError::InvalidJson)?;
+    let root = root_val
+        .as_object()
+        .ok_or(AdmissionError::InvalidChunk("glTF root must be an object"))?;
+
+    check_asset_and_extensions(root, limits)?;
+    let views = validate_buffers_and_views(root, bin_chunk)?;
+    let accessors = validate_accessors(root, &views)?;
+    let raw_meshes = opt_array(root, "meshes")?;
+    if raw_meshes.is_empty() {
+        return Err(AdmissionError::InvalidBufferBounds(
+            "asset must contain at least one mesh",
+        ));
+    }
+
+    let mut primitive_count = 0usize;
+    let mut all_have_normals = true;
+    let mut normals_unit_finite = true;
+    let mut all_have_uvs = true;
+    let mut uvs_in_unit_range = true;
+    let mut all_have_tangents = true;
+    let mut tangents_valid = true;
+
+    for raw in raw_meshes {
+        let obj = raw
+            .as_object()
+            .ok_or(AdmissionError::InvalidBufferBounds("mesh must be object"))?;
+        let prims = obj.get("primitives").and_then(JsonValue::as_array).ok_or(
+            AdmissionError::InvalidBufferBounds("mesh missing primitives"),
+        )?;
+        for prim in prims {
+            primitive_count += 1;
+            let attrs = prim
+                .as_object()
+                .and_then(|p| p.get("attributes"))
+                .and_then(JsonValue::as_object)
+                .ok_or(AdmissionError::InvalidBufferBounds(
+                    "primitive missing attributes",
+                ))?;
+
+            if let Some(n_idx) = attrs.get("NORMAL").and_then(JsonValue::as_usize) {
+                let acc = *accessors
+                    .get(n_idx)
+                    .ok_or(AdmissionError::InvalidBufferBounds(
+                        "NORMAL accessor out of bounds",
+                    ))?;
+                if acc.kind != AccessorKind::Vec3
+                    || acc.component_type != 5126
+                    || !check_unit_vec3(acc, bin_chunk)?
+                {
+                    normals_unit_finite = false;
+                }
+            } else {
+                all_have_normals = false;
+                normals_unit_finite = false;
+            }
+
+            if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(JsonValue::as_usize) {
+                let acc = *accessors
+                    .get(uv_idx)
+                    .ok_or(AdmissionError::InvalidBufferBounds(
+                        "TEXCOORD_0 accessor out of bounds",
+                    ))?;
+                if acc.kind != AccessorKind::Vec2
+                    || acc.component_type != 5126
+                    || !check_unit_uvs(acc, bin_chunk)?
+                {
+                    uvs_in_unit_range = false;
+                }
+            } else {
+                all_have_uvs = false;
+                uvs_in_unit_range = false;
+            }
+
+            if let Some(t_idx) = attrs.get("TANGENT").and_then(JsonValue::as_usize) {
+                let acc = *accessors
+                    .get(t_idx)
+                    .ok_or(AdmissionError::InvalidBufferBounds(
+                        "TANGENT accessor out of bounds",
+                    ))?;
+                if acc.kind != AccessorKind::Vec4
+                    || acc.component_type != 5126
+                    || !check_valid_tangents(acc, bin_chunk)?
+                {
+                    tangents_valid = false;
+                }
+            } else {
+                all_have_tangents = false;
+                tangents_valid = false;
+            }
+        }
+    }
+
+    Ok(GeometryQuality {
+        primitive_count,
+        has_normals: primitive_count > 0 && all_have_normals,
+        normals_unit_finite: primitive_count > 0 && normals_unit_finite,
+        has_uvs: primitive_count > 0 && all_have_uvs,
+        uvs_in_unit_range: primitive_count > 0 && uvs_in_unit_range,
+        has_tangents: primitive_count > 0 && all_have_tangents,
+        tangents_valid: primitive_count > 0 && tangents_valid,
+    })
+}
+
+fn read_f32_le(bin_chunk: &[u8], off: usize) -> Result<f32, AdmissionError> {
+    let raw: [u8; 4] = bin_chunk
+        .get(off..off + 4)
+        .ok_or(AdmissionError::InvalidBufferBounds(
+            "attribute read out of bounds",
+        ))?
+        .try_into()
+        .map_err(|_| AdmissionError::InvalidBufferBounds("f32 slice error"))?;
+    Ok(f32::from_le_bytes(raw))
+}
+
+fn check_unit_vec3(acc: Accessor, bin_chunk: &[u8]) -> Result<bool, AdmissionError> {
+    for i in 0..acc.count {
+        let base = acc.byte_offset + i * acc.byte_stride;
+        let x = read_f32_le(bin_chunk, base)?;
+        let y = read_f32_le(bin_chunk, base + 4)?;
+        let z = read_f32_le(bin_chunk, base + 8)?;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return Ok(false);
+        }
+        let len_sq = x * x + y * y + z * z;
+        if !(0.95..=1.05).contains(&len_sq) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn check_unit_uvs(acc: Accessor, bin_chunk: &[u8]) -> Result<bool, AdmissionError> {
+    for i in 0..acc.count {
+        let base = acc.byte_offset + i * acc.byte_stride;
+        let u = read_f32_le(bin_chunk, base)?;
+        let v = read_f32_le(bin_chunk, base + 4)?;
+        if !u.is_finite() || !v.is_finite() {
+            return Ok(false);
+        }
+        if !(-0.001..=1.001).contains(&u) || !(-0.001..=1.001).contains(&v) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn check_valid_tangents(acc: Accessor, bin_chunk: &[u8]) -> Result<bool, AdmissionError> {
+    for i in 0..acc.count {
+        let base = acc.byte_offset + i * acc.byte_stride;
+        let x = read_f32_le(bin_chunk, base)?;
+        let y = read_f32_le(bin_chunk, base + 4)?;
+        let z = read_f32_le(bin_chunk, base + 8)?;
+        let w = read_f32_le(bin_chunk, base + 12)?;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() {
+            return Ok(false);
+        }
+        let len_sq = x * x + y * y + z * z;
+        if !(0.95..=1.05).contains(&len_sq) || (w.abs() - 1.0).abs() > 0.01 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn split_glb_chunks<'a>(
     bytes: &'a [u8],
     limits: &AdmissionLimits,
