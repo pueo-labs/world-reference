@@ -30,3 +30,11 @@ Start with a local reducer and a loopback server. Separate client render detail,
 ## Publication boundary
 
 Only purpose-built synthetic scenes, cleared assets, generic documentation and independently reviewed reference code belong here. Deployment state, accounts, credentials, operator settings, private assets, chat and actual world saves belong elsewhere. A public repo is not a public service. A public AgentCiv world or listing requires its own operational decision, separate credentials and data, access and abuse controls, and a tested shutoff. The [fixture workflow](.github/workflows/ci.yml) checks formatting, Clippy and local replay tests on a GitHub-hosted Linux runner. It uses synthetic inputs and publishes no artifacts. No world service or billing is configured.
+
+## License
+
+Copyright (c) 2027 Nick Seal.
+
+The original source code and original documentation that Nick Seal owns are licensed under the [Apache License, Version 2.0](LICENSE). This license statement applies from this revision and does not withdraw any earlier grant.
+
+Generated assets and data, imported or third-party content, and externally referenced software and standards are outside this grant until their own rights are confirmed. Their respective terms and notices apply. This license does not grant rights to trademarks, private world content or any other material that the project is not entitled to license.
